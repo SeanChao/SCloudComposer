@@ -14,9 +14,9 @@ reality:
   # serverName (client SNI) and dest should point at the same real host.
   server_name: "www.apple.com"
   dest: "www.apple.com:443"
-  # SNIs the node accepts. Empty/omitted means [server_name]. During a disguise
-  # migration keep the old name here until every client has refreshed, then
-  # remove it so only the real disguise name is accepted.
+  # SNIs the node accepts. Empty/omitted means [server_name]. A name has to be
+  # accepted here before any client sends it: add the new name, publish it to
+  # clients, then remove the old one once they have refreshed.
   server_names: []
   short_id_count: 10
   short_ids: []

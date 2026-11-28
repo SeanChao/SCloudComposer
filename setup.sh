@@ -112,6 +112,12 @@ init_site_config() {
         exit 1
     fi
 
+    SITE_NAME=$(config_value '.site.host')
+    if ! yq -e ".reality.server_names[] | select(. == \"${SITE_NAME}\")" config.yaml >/dev/null 2>&1; then
+        echo "site.host ${SITE_NAME} must be listed in reality.server_names before enabling the site."
+        exit 1
+    fi
+
     if [ -z "$(config_value '.site.port')" ]; then
         yq -i '.site.port = 9443' config.yaml
     fi
