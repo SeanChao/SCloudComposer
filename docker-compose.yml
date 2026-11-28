@@ -46,3 +46,13 @@ services:
       - "2333:443"
     env_file:
       - tg.env
+  hysteria:
+    restart: on-failure
+    image: tobyxdd/hysteria:v2
+    network_mode: host
+    volumes:
+      - "./hysteria/config.yaml:/etc/hysteria/config.yaml:ro"
+      - "./cert:/etc/cert:ro"
+      - "./cert-site:/etc/site:ro"
+      - "./site:/srv/site:ro"
+    command: ["server", "-c", "/etc/hysteria/config.yaml"]
