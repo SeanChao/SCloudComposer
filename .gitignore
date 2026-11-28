@@ -6,3 +6,5 @@ cert.env
 config.yaml
 xray/*.log
 cert-cdn/
+caddy/sites/
+cert-site/

@@ -14,6 +14,10 @@ reality:
   # serverName (client SNI) and dest should point at the same real host.
   server_name: "www.apple.com"
   dest: "www.apple.com:443"
+  # SNIs the node accepts. Empty/omitted means [server_name]. During a disguise
+  # migration keep the old name here until every client has refreshed, then
+  # remove it so only the real disguise name is accepted.
+  server_names: []
   short_id_count: 10
   short_ids: []
 
@@ -24,3 +28,12 @@ xhttp:
   port: 10086
   vless_id:
   path:
+# Optional camouflage site ("steal from yourself"). When enabled, setup.sh
+# points reality.dest at the local site, generates caddy/sites/disguise.caddy
+# from these values, and issues a certificate for site.host into cert_dir.
+# The DNS record for site.host must resolve to this node (DNS-only, no CDN).
+site:
+  enabled: false
+  host:
+  port: 9443
+  cert_dir: "./cert-site"
