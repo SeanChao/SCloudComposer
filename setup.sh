@@ -168,6 +168,130 @@ init_xhttp_config() {
     fi
 }
 
+init_hysteria_config() {
+    if [ ! -f config.yaml ]; then
+        echo "config.yaml is missing. Copy config.yaml.example first."
+        exit 1
+    fi
+
+    yq -i '.hysteria.enabled = true' config.yaml
+    [ -z "$(config_value '.hysteria.port')" ] && yq -i '.hysteria.port = 443' config.yaml
+    [ "$(yq '.hysteria | has("port_hopping")' config.yaml)" != "true" ] && yq -i '.hysteria.port_hopping = "20000-50000"' config.yaml
+    [ -z "$(config_value '.hysteria.cert_dir')" ] && yq -i '.hysteria.cert_dir = "./cert-site"' config.yaml
+
+    if [ "$(yq '.hysteria.users // {} | length' config.yaml)" -eq 0 ]; then
+        HY2_PASS=$(openssl rand -hex 16)
+        HY2_PASS="$HY2_PASS" yq -i '.hysteria.users = {"default": strenv(HY2_PASS)}' config.yaml
+        echo "Generated Hysteria 2 credential for user 'default' in config.yaml."
+    fi
+}
+
+add_hysteria_user() {
+    local username="${1:?Usage: $0 hy2-user-add <username>}"
+    HY2_USER="$username" HY2_PASS=$(openssl rand -hex 16) \
+        yq -i '.hysteria.users[strenv(HY2_USER)] = strenv(HY2_PASS)' config.yaml
+    echo "Added Hysteria 2 user '${username}'."
+}
+
+apply_hysteria_config() {
+    mkdir -p hysteria
+    if [ "${HYSTERIA_ENABLED:-false}" != "true" ]; then
+        rm -f hysteria/config.yaml
+        return 0
+    fi
+
+    local cert_mount="/etc/site"
+    [ "${HYSTERIA_CERT_DIR}" = "./cert" ] && cert_mount="/etc/cert"
+
+    HY2_LISTEN=":${HYSTERIA_PORT}" \
+    HY2_CERT="${cert_mount}/fullchain.crt" \
+    HY2_KEY="${cert_mount}/private.key" \
+    yq -n '
+      .listen = strenv(HY2_LISTEN) |
+      .tls.cert = strenv(HY2_CERT) |
+      .tls.key = strenv(HY2_KEY) |
+      .auth.type = "userpass" |
+      .auth.userpass = load("config.yaml").hysteria.users |
+      .masquerade.type = "file" |
+      .masquerade.file.dir = "/srv/site"
+    ' > hysteria/config.yaml
+    chmod 600 hysteria/config.yaml
+}
+
+install_hy2_hop_service() {
+    local repo_dir unit="/etc/systemd/system/scloudlab-hy2-hop.service"
+    repo_dir=$(cd "$(dirname "$0")" && pwd)
+    sudo tee "$unit" >/dev/null <<EOF
+[Unit]
+Description=SCloudLab Hysteria 2 UDP port-hopping NAT rule
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=${repo_dir}
+ExecStart=/bin/bash ${repo_dir}/setup.sh hy2-hop-apply
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    sudo systemctl daemon-reload
+    sudo systemctl enable scloudlab-hy2-hop.service >/dev/null
+}
+
+apply_hy2_port_hopping() {
+    local port range
+    port=$(config_value '.hysteria.port')
+    port=${port:-443}
+    range=$(config_value '.hysteria.port_hopping')
+    [ -z "$range" ] && return 0
+
+    if sudo nft -f - <<EOF 2>/dev/null
+table inet scloud_hy2_hop
+delete table inet scloud_hy2_hop
+table inet scloud_hy2_hop {
+    chain prerouting {
+        type nat hook prerouting priority dstnat; policy accept;
+        fib daddr type local udp dport ${range} redirect to :${port}
+    }
+}
+EOF
+    then
+        echo "Applied nftables UDP port hopping: ${range} -> :${port}"
+    else
+        local ipt_range="${range//-/:}"
+        for cmd in iptables ip6tables; do
+            sudo "$cmd" -t nat -D PREROUTING -m addrtype --dst-type LOCAL -p udp --dport "$ipt_range" -j REDIRECT --to-ports "$port" 2>/dev/null || true
+            sudo "$cmd" -t nat -A PREROUTING -m addrtype --dst-type LOCAL -p udp --dport "$ipt_range" -j REDIRECT --to-ports "$port"
+        done
+        echo "Applied iptables/ip6tables UDP port hopping: ${range} -> :${port}"
+    fi
+
+    if [ -z "${INVOCATION_ID:-}" ] && command -v systemctl >/dev/null 2>&1; then
+        install_hy2_hop_service
+    fi
+}
+
+clear_hy2_port_hopping() {
+    sudo nft delete table inet scloud_hy2_hop 2>/dev/null || true
+    local port range ipt_range
+    port=$(config_value '.hysteria.port')
+    port=${port:-443}
+    range=$(config_value '.hysteria.port_hopping')
+    if [ -n "$range" ]; then
+        ipt_range="${range//-/:}"
+        for cmd in iptables ip6tables; do
+            sudo "$cmd" -t nat -D PREROUTING -m addrtype --dst-type LOCAL -p udp --dport "$ipt_range" -j REDIRECT --to-ports "$port" 2>/dev/null || true
+        done
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
+        sudo systemctl disable --now scloudlab-hy2-hop.service 2>/dev/null || true
+        sudo rm -f /etc/systemd/system/scloudlab-hy2-hop.service
+        sudo systemctl daemon-reload 2>/dev/null || true
+    fi
+}
+
 # Function for applying configurations
 apply_configs() {
     echo "Applying configurations..."
@@ -225,6 +349,16 @@ apply_configs() {
     if [ "$XHTTP_ENABLED" = "true" ]; then
         init_xhttp_config
     fi
+
+    HYSTERIA_ENABLED=$(config_value '.hysteria.enabled')
+    HYSTERIA_ENABLED=${HYSTERIA_ENABLED:-false}
+    if [ "$HYSTERIA_ENABLED" = "true" ]; then
+        init_hysteria_config
+    fi
+    HYSTERIA_PORT=$(config_value '.hysteria.port')
+    HYSTERIA_PORT=${HYSTERIA_PORT:-443}
+    HYSTERIA_CERT_DIR=$(config_value '.hysteria.cert_dir')
+    HYSTERIA_CERT_DIR=${HYSTERIA_CERT_DIR:-./cert-site}
 
     jq \
         --arg vless_id "$VLESS_ID" \
@@ -305,6 +439,7 @@ apply_configs() {
         ' xray/config.json > xray/config_tmp.json && mv xray/config{_tmp,}.json
 
     apply_site_config
+    apply_hysteria_config
 
     if [ "${SKIP_CERT:-0}" != "1" ]; then
         bash ./cert.sh ${DOMAIN}
@@ -317,7 +452,11 @@ apply_configs() {
 # Function for starting services and setting up maintenance tasks
 start_services() {
     echo "Starting services..."
-    compose up -d caddy xray
+    local services=(caddy xray)
+    if [ -f config.yaml ] && [ "$(config_value '.hysteria.enabled')" = "true" ]; then
+        services+=(hysteria)
+    fi
+    compose up -d "${services[@]}"
 }
 
 # CLI Interface
@@ -329,6 +468,10 @@ case "${1:-}" in
     5|reality-init) init_reality_config ;;
     6|xhttp-init) init_xhttp_config ;;
     7|site-init) init_site_config ;;
+    8|hy2-init) init_hysteria_config ;;
+    hy2-user-add) add_hysteria_user "${2:-}" ;;
+    hy2-hop-apply) apply_hy2_port_hopping ;;
+    hy2-hop-clear) clear_hy2_port_hopping ;;
     all)
         install_dependencies
         install_docker
@@ -344,6 +487,10 @@ case "${1:-}" in
         echo "5/reality-init: Generate persisted REALITY keys and shortIds in config.yaml"
         echo "6/xhttp-init: Generate the persisted XHTTP path in config.yaml"
         echo "7/site-init: Validate the camouflage site settings in config.yaml"
+        echo "8/hy2-init: Generate persisted Hysteria 2 credentials and defaults in config.yaml"
+        echo "hy2-user-add <name>: Add or rotate a per-user Hysteria 2 credential in config.yaml"
+        echo "hy2-hop-apply: Apply nftables UDP port-hopping redirect for Hysteria 2"
+        echo "hy2-hop-clear: Remove nftables UDP port-hopping table for Hysteria 2"
         echo "all: Run all steps"
         ;;
 esac

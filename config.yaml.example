@@ -37,3 +37,13 @@ site:
   host:
   port: 9443
   cert_dir: "./cert-site"
+
+# Optional Hysteria 2 (QUIC/UDP) fallback path.
+# Run ./setup.sh hy2-init to generate credentials, then ./setup.sh 3 to render
+# hysteria/config.yaml. Reuses ./cert-site and ./site on host network.
+hysteria:
+  enabled: false
+  port: 443
+  port_hopping: "20000-50000"
+  cert_dir: "./cert-site"
+  users: {}

@@ -8,3 +8,4 @@ xray/*.log
 cert-cdn/
 caddy/sites/
 cert-site/
+hysteria/config.yaml
