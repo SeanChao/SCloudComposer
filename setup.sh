@@ -312,8 +312,6 @@ apply_configs() {
 start_services() {
     echo "Starting services..."
     compose up -d caddy xray
-    echo "Setting up maintenance tasks..."
-    bash cert_update.sh
 }
 
 # CLI Interface
