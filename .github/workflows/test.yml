@@ -9,3 +9,5 @@ jobs:
       - uses: actions/checkout@v2
       - name: Test Setup Script
         run: bash setup.sh
+      - name: Test optional REALITY signing configuration
+        run: bash tests/reality-mldsa65.sh

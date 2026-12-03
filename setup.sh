@@ -1,5 +1,6 @@
 #!/bin/bash
 
+set +x # This script handles private key material.
 set -euo pipefail
 
 compose() {
@@ -9,6 +10,10 @@ compose() {
         docker-compose "$@"
     fi
 }
+
+# yq -i stages a full copy (including secrets) before renaming it.
+# Keep that copy inside the node config directory, not the system temp dir.
+yq() { TMPDIR="$PWD" command yq "$@"; }
 
 config_value() {
     yq -r "$1 // \"\"" config.yaml
@@ -31,6 +36,34 @@ install_dependencies() {
 install_docker() {
     echo "Installing Docker..."
     [ ! -f /usr/bin/docker ] && bash install-docker.sh
+}
+
+init_reality_mldsa65() {
+    REALITY_MLDSA65_SEED=$(config_value '.reality.mldsa65_seed')
+    local verify derived
+    verify=$(config_value '.reality.mldsa65_verify')
+    if [[ -z $REALITY_MLDSA65_SEED ]]; then
+        [[ -z $verify ]] && return 0
+        echo 'reality.mldsa65_verify requires reality.mldsa65_seed.' >&2
+        return 1
+    fi
+    chmod 600 config.yaml
+    if [[ ! $REALITY_MLDSA65_SEED =~ ^[A-Za-z0-9_-]{43}$ || $REALITY_MLDSA65_SEED == "$(config_value '.reality.private_key')" ]]; then
+        echo 'Invalid ML-DSA-65 seed (must be a distinct 32-byte base64url value).' >&2
+        return 1
+    fi
+    # Pass the seed over stdin, not in Compose arguments. Filter inside the
+    # container: xray mldsa65 echoes the seed as well as the public verify key.
+    derived=$(printf '%s\n' "$REALITY_MLDSA65_SEED" | compose run --rm --no-deps -T --entrypoint sh xray -c '
+        IFS= read -r seed && xray mldsa65 -i "$seed" 2>/dev/null | sed -n "s/^Verify: //p"
+    ')
+    if [[ -z $derived || ( -n $verify && $verify != "$derived" ) ]]; then
+        echo 'Could not derive a matching REALITY ML-DSA-65 verify key.' >&2
+        return 1
+    fi
+    if [[ -z $verify ]]; then
+        VERIFY="$derived" yq -i '.reality.mldsa65_verify = strenv(VERIFY)' config.yaml
+    fi
 }
 
 init_reality_config() {
@@ -83,6 +116,8 @@ init_reality_config() {
         PRIVATE_KEY="$PRIVATE_KEY" yq -i '.reality.private_key = strenv(PRIVATE_KEY)' config.yaml
         PUBLIC_KEY="$PUBLIC_KEY" yq -i '.reality.public_key = strenv(PUBLIC_KEY)' config.yaml
     fi
+
+    init_reality_mldsa65
 
     SHORT_ID_COUNT=$(config_value '.reality.short_id_count')
     SHORT_ID_COUNT=${SHORT_ID_COUNT:-10}
@@ -297,6 +332,7 @@ apply_configs() {
     echo "Applying configurations..."
     DOMAIN=$(config_value '.domain')
     VLESS_ID=$(config_value '.vless_id')
+    REALITY_MLDSA65_SEED=
     REALITY_ENABLED=$(config_value '.reality.enabled')
     REALITY_ENABLED=${REALITY_ENABLED:-false}
 
@@ -360,7 +396,10 @@ apply_configs() {
     HYSTERIA_CERT_DIR=$(config_value '.hysteria.cert_dir')
     HYSTERIA_CERT_DIR=${HYSTERIA_CERT_DIR:-./cert-site}
 
-    jq \
+    if [[ -n $REALITY_MLDSA65_SEED ]]; then
+        install -m 600 /dev/null xray/config_tmp.json
+    fi
+    REALITY_MLDSA65_SEED="$REALITY_MLDSA65_SEED" jq \
         --arg vless_id "$VLESS_ID" \
         --arg reality_vless_id "$REALITY_VLESS_ID" \
         --arg reality_private_key "$REALITY_PRIVATE_KEY" \
@@ -393,13 +432,15 @@ apply_configs() {
                 "streamSettings": {
                   "network": "tcp",
                   "security": "reality",
-                  "realitySettings": {
+                  "realitySettings": ({
                     "show": false,
                     "dest": $reality_dest,
                     "serverNames": $reality_server_names,
                     "privateKey": $reality_private_key,
                     "shortIds": $reality_short_ids
-                  }
+                  } + (if env.REALITY_MLDSA65_SEED != "" then
+                    {mldsa65Seed: env.REALITY_MLDSA65_SEED}
+                  else {} end))
                 },
                 "sniffing": {"enabled": true, "destOverride": ["http", "tls"]}
               }]
@@ -436,7 +477,8 @@ apply_configs() {
           )
         ) |
         .inbounds[0].settings.clients[0].id = $vless_id
-        ' xray/config.json > xray/config_tmp.json && mv xray/config{_tmp,}.json
+        ' xray/config.json > xray/config_tmp.json
+    mv xray/config{_tmp,}.json
 
     apply_site_config
     apply_hysteria_config
