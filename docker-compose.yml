@@ -39,13 +39,6 @@ services:
       - "./cert-site:/etc/site:ro"
     ports:
       - "80:80"
-  tg:
-    restart: on-failure
-    image: telegrammessenger/proxy
-    ports:
-      - "2333:443"
-    env_file:
-      - tg.env
   hysteria:
     restart: unless-stopped
     image: tobyxdd/hysteria:v2
