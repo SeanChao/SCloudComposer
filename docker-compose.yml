@@ -1,7 +1,7 @@
 services:
   xray:
     image: teddysun/xray:25.10.15
-    restart: on-failure
+    restart: unless-stopped
     volumes:
       - "./xray:/etc/xray"
       - "./cert:/etc/cert"
@@ -25,7 +25,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
   caddy:
-    restart: on-failure
+    restart: unless-stopped
     image: "caddy:2.11.9"
     network_mode: host
     environment:
@@ -47,7 +47,7 @@ services:
     env_file:
       - tg.env
   hysteria:
-    restart: on-failure
+    restart: unless-stopped
     image: tobyxdd/hysteria:v2
     network_mode: host
     volumes:
